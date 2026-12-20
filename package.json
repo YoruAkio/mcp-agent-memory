@@ -6,7 +6,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/YoruAkio/mcp-agent-memory.git"
+    "url": "git+https://github.com/YoruAkio/mcp-agent-memory.git"
   },
   "homepage": "https://github.com/YoruAkio/mcp-agent-memory#readme",
   "bugs": {
@@ -31,7 +31,7 @@
     ".": "./dist/index.js"
   },
   "bin": {
-    "mcp-agent-memory": "./dist/index.js"
+    "mcp-agent-memory": "dist/index.js"
   },
   "files": [
     "dist",
