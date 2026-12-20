@@ -1,0 +1,89 @@
+name: CI & Publish
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run build
+      - run: bun run test
+      - run: npm pack --dry-run
+
+  publish:
+    needs: verify
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "Tag version ($TAG_VERSION) does not match package.json ($PKG_VERSION)"
+            exit 1
+          fi
+
+      - name: Check if version is already published on npm
+        id: check_npm
+        run: |
+          PKG_NAME=$(node -p "require('./package.json').name")
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          echo "name=$PKG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
+          if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::${PKG_NAME}@${PKG_VERSION} is already published on npm; skipping publish."
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        if: steps.check_npm.outputs.already_published == 'false' && (env.NODE_AUTH_TOKEN != '' || env.NPM_TRUSTED_PUBLISHING == 'true')
+        run: bun install --frozen-lockfile
+
+      - name: Build package
+        if: steps.check_npm.outputs.already_published == 'false' && (env.NODE_AUTH_TOKEN != '' || env.NPM_TRUSTED_PUBLISHING == 'true')
+        run: bun run build
+
+      - name: Publish to npm
+        if: steps.check_npm.outputs.already_published == 'false' && (env.NODE_AUTH_TOKEN != '' || env.NPM_TRUSTED_PUBLISHING == 'true')
+        run: npm publish --access public --provenance
+
+      - name: Notice when npm auth is not configured
+        if: steps.check_npm.outputs.already_published == 'false' && env.NODE_AUTH_TOKEN == '' && env.NPM_TRUSTED_PUBLISHING != 'true'
+        run: |
+          echo "::notice::Ready to publish ${{ steps.check_npm.outputs.name }}@${{ steps.check_npm.outputs.version }}. Add the NPM_TOKEN repository secret, or configure npm Trusted Publishing and set repository variable NPM_TRUSTED_PUBLISHING=true."
