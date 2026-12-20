@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { RootsListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 
+import pkg from "../package.json";
 import { DEFAULT_WARN_THRESHOLD, defaultConfigDir, loadConfig } from "./config";
 import type { AgentMemoryConfig } from "./config";
 import { buildMemoryGuide } from "./instructions";
@@ -13,7 +14,7 @@ import { renderMemoryBlocks } from "./prompt";
 import { registerMemoryTools } from "./tools";
 
 export const SERVER_NAME = "mcp-agent-memory";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = pkg.version;
 
 export type AgentMemoryServerOptions = {
   configDir?: string;
@@ -26,7 +27,7 @@ export type AgentMemoryServerOptions = {
 export type AgentMemoryServerHandle = {
   server: McpServer;
   close(): Promise<void>;
-  getProjectDirectory(): string;
+  getProjectDirectory(): string | undefined;
   store: MemoryStore;
   config: AgentMemoryConfig;
   warnThreshold: number;
@@ -65,7 +66,7 @@ export async function createAgentMemoryServer(
     options.warnThreshold ?? config.memory?.warn_threshold ?? DEFAULT_WARN_THRESHOLD;
 
   const explicitProjectDir = options.projectDir ? path.resolve(options.projectDir) : undefined;
-  let activeProjectDir = explicitProjectDir ?? process.cwd();
+  let activeProjectDir: string | undefined = explicitProjectDir;
 
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
@@ -76,7 +77,11 @@ export async function createAgentMemoryServer(
 
   const store = createMemoryStore(() => activeProjectDir, { configDir, disableGlobal });
   await store.ensureSeed();
-  registerMemoryTools(server, store, { disableGlobal, warnThreshold });
+  registerMemoryTools(server, store, {
+    disableGlobal,
+    warnThreshold,
+    hasDefaultProjectDir: () => Boolean(activeProjectDir),
+  });
 
   server.registerResource(
     "memory-context",

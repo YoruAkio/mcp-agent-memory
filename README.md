@@ -60,7 +60,7 @@ Node.js fallback with `npx`:
 }
 ```
 
-Add `--project-dir <path>` to `args` to pin a workspace, or omit it to follow MCP `roots`.
+Add `--project-dir <path>` to `args` to pin a default workspace, or omit it to follow MCP `roots` and let the agent pass `projectDir` per tool call.
 
 ## Tools and resources
 
@@ -72,12 +72,14 @@ Add `--project-dir <path>` to `args` to pin a workspace, or omit it to follow MC
 | `memory_replace` | Apply one or more exact replacements atomically |
 | `memory_oversized` | List blocks at or above the warning threshold (metadata only) |
 
+All five tools accept an optional `projectDir` (absolute workspace path) so one global server can manage separate project memory folders across repos.
+
 - **Resources:** `memory://context` renders all active blocks as structured XML with line numbers; `memory://{scope}/{label}` reads one block.
 - **Prompt:** `memory_context` loads the rendered blocks on demand.
 
 ## Storage and budgets
 
-Blocks are plain markdown files with YAML frontmatter (`label`, `description`, `limit`, `read_only`). Three blocks seed on first run: `global:persona`, `global:human`, and `project:project`.
+Blocks are plain markdown files with YAML frontmatter (`label`, `description`, `limit`, `read_only`). Global blocks (`persona`, `human`) seed on startup; project blocks (`project`) are only created when `projectDir`, `--project-dir`, or MCP `roots` is provided.
 
 - **Global:** `~/.config/mcp-agent-memory/memory/*.md`
 - **Project:** `<project>/.agent-memory/memory/*.md` (auto-gitignored)

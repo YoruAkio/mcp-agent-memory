@@ -47,6 +47,9 @@ function parseFrontmatter(frontmatterText: string | undefined): ParsedFrontmatte
 const DEFAULT_LIMIT = 5000;
 export const DEFAULT_WARN_THRESHOLD = 85;
 
+export const MISSING_PROJECT_DIR_ERROR =
+  'No project directory configured. Pass projectDir (absolute path to the current workspace), configure --project-dir, or use scope="global".';
+
 export type BlockBudgetStatus = "ok" | "high" | "over";
 
 export type BlockBudgetInfo = {
@@ -189,27 +192,27 @@ export type MemoryWriteResult = {
 export type MemoryEdit = { oldText: string; newText: string };
 
 export type MemoryStore = {
-  ensureSeed(): Promise<void>;
-  listBlocks(scope: MemoryScope | "all"): Promise<MemoryBlock[]>;
-  getBlock(scope: MemoryScope, label: string): Promise<MemoryBlock>;
+  ensureSeed(projectDir?: string): Promise<void>;
+  listBlocks(scope: MemoryScope | "all", projectDir?: string): Promise<MemoryBlock[]>;
+  getBlock(scope: MemoryScope, label: string, projectDir?: string): Promise<MemoryBlock>;
   setBlock(
     scope: MemoryScope,
     label: string,
     value: string,
-    opts?: { description?: string; limit?: number },
+    opts?: { description?: string; limit?: number; projectDir?: string },
   ): Promise<MemoryWriteResult>;
   replaceInBlock(
     scope: MemoryScope,
     label: string,
     oldText: string,
     newText: string,
-    opts?: { limit?: number },
+    opts?: { limit?: number; projectDir?: string },
   ): Promise<MemoryWriteResult>;
   replaceManyInBlock(
     scope: MemoryScope,
     label: string,
     edits: MemoryEdit[],
-    opts?: { limit?: number },
+    opts?: { limit?: number; projectDir?: string },
   ): Promise<MemoryWriteResult>;
 };
 
@@ -267,22 +270,40 @@ export type MemoryStoreOptions = {
 };
 
 export function createMemoryStore(
-  projectDirectory: string | (() => string),
+  projectDirectory?: string | (() => string | undefined),
   storeOpts?: MemoryStoreOptions,
 ): MemoryStore {
   const disableGlobal = storeOpts?.disableGlobal === true;
-  const resolveProjectDir = () =>
-    typeof projectDirectory === "function" ? projectDirectory() : projectDirectory;
+
+  const resolveDefaultProjectDir = (): string | undefined => {
+    const raw = typeof projectDirectory === "function" ? projectDirectory() : projectDirectory;
+    return raw ? path.resolve(raw) : undefined;
+  };
+
+  const resolveProjectDir = (override?: string): string | undefined => {
+    const trimmed = override?.trim();
+    if (trimmed) return path.resolve(trimmed);
+    return resolveDefaultProjectDir();
+  };
+
+  const requireProjectDir = (override?: string): string => {
+    const dir = resolveProjectDir(override);
+    if (!dir) {
+      throw new Error(MISSING_PROJECT_DIR_ERROR);
+    }
+    return dir;
+  };
+
   const resolveGlobalDir = () =>
     path.join(
       storeOpts?.configDir ?? path.join(os.homedir(), ".config", "mcp-agent-memory"),
       "memory",
     );
 
-  function scopeDir(scope: MemoryScope): string {
+  function scopeDir(scope: MemoryScope, projectDirOverride?: string): string {
     return scope === "global"
       ? resolveGlobalDir()
-      : path.join(resolveProjectDir(), ".agent-memory", "memory");
+      : path.join(requireProjectDir(projectDirOverride), ".agent-memory", "memory");
   }
 
   function assertGlobalAllowed(scope: MemoryScope): void {
@@ -294,15 +315,21 @@ export function createMemoryStore(
   }
 
   return {
-    async ensureSeed() {
-      await ensureGitignore(resolveProjectDir());
+    async ensureSeed(projectDir) {
+      const effectiveProjectDir = resolveProjectDir(projectDir);
+      if (effectiveProjectDir) {
+        await ensureGitignore(effectiveProjectDir);
+      }
 
       for (const seed of SEED_BLOCKS) {
         if (disableGlobal && seed.scope === "global") {
           continue;
         }
+        if (seed.scope === "project" && !effectiveProjectDir) {
+          continue;
+        }
 
-        const dir = scopeDir(seed.scope);
+        const dir = scopeDir(seed.scope, effectiveProjectDir);
         await fs.mkdir(dir, { recursive: true });
 
         const filePath = path.join(dir, `${seed.label}.md`);
@@ -320,20 +347,25 @@ export function createMemoryStore(
       }
     },
 
-    async listBlocks(scope) {
+    async listBlocks(scope, projectDir) {
+      const effectiveProjectDir = resolveProjectDir(projectDir);
       let scopes: MemoryScope[];
       if (scope === "all") {
-        scopes = disableGlobal ? ["project"] : ["global", "project"];
+        scopes = [];
+        if (!disableGlobal) scopes.push("global");
+        if (effectiveProjectDir) scopes.push("project");
+      } else if (scope === "global") {
+        if (disableGlobal) return [];
+        scopes = ["global"];
       } else {
-        if (disableGlobal && scope === "global") {
-          return [];
-        }
-        scopes = [scope];
+        requireProjectDir(projectDir);
+        scopes = ["project"];
       }
+
       const blocks: MemoryBlock[] = [];
 
       for (const s of scopes) {
-        const dir = scopeDir(s);
+        const dir = scopeDir(s, effectiveProjectDir);
         if (!(await exists(dir))) {
           continue;
         }
@@ -355,10 +387,10 @@ export function createMemoryStore(
       return stableSortBlocks(blocks);
     },
 
-    async getBlock(scope, label) {
+    async getBlock(scope, label, projectDir) {
       assertGlobalAllowed(scope);
       const safeLabel = validateLabel(label);
-      const dir = scopeDir(scope);
+      const dir = scopeDir(scope, projectDir);
       const filePath = path.join(dir, `${safeLabel}.md`);
 
       if (!(await exists(filePath))) {
@@ -371,8 +403,12 @@ export function createMemoryStore(
     async setBlock(scope, label, value, opts) {
       assertGlobalAllowed(scope);
       const safeLabel = validateLabel(label);
-      const dir = scopeDir(scope);
-      await fs.mkdir(dir, { recursive: true });
+      const dir = scopeDir(scope, opts?.projectDir);
+      if (scope === "project") {
+        await ensureGitignore(requireProjectDir(opts?.projectDir));
+      } else {
+        await fs.mkdir(dir, { recursive: true });
+      }
 
       const filePath = path.join(dir, `${safeLabel}.md`);
       const existing = (await exists(filePath)) ? await readBlockFile(scope, filePath) : undefined;
@@ -407,7 +443,7 @@ export function createMemoryStore(
 
     async replaceManyInBlock(scope, label, edits, opts) {
       assertGlobalAllowed(scope);
-      const block = await this.getBlock(scope, label);
+      const block = await this.getBlock(scope, label, opts?.projectDir);
       if (block.readOnly) {
         throw new Error(`Memory block is read-only: ${scope}:${block.label}`);
       }

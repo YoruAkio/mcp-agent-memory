@@ -153,6 +153,33 @@ describe("memory store", () => {
     current = projectB;
     expect((await store.getBlock("project", "project")).value).toBe("in B");
   });
+
+  test("seeds global only and isolates per-call projectDir without cwd fallback", async () => {
+    const repoA = path.join(root, "repo-a");
+    const repoB = path.join(root, "repo-b");
+    const store = createMemoryStore(undefined, { configDir });
+    await store.ensureSeed();
+
+    expect((await store.listBlocks("all")).map((b) => `${b.scope}:${b.label}`)).toEqual([
+      "global:persona",
+      "global:human",
+    ]);
+    await expect(store.setBlock("project", "project", "x")).rejects.toThrow(
+      "No project directory configured",
+    );
+
+    await store.setBlock("project", "project", "notes A", { projectDir: repoA });
+    await store.setBlock("project", "project", "notes B", { projectDir: repoB });
+
+    expect((await store.getBlock("project", "project", repoA)).value).toBe("notes A");
+    expect((await store.getBlock("project", "project", repoB)).value).toBe("notes B");
+    expect(
+      await fs.readFile(path.join(repoA, ".agent-memory", "memory", ".gitignore"), "utf-8"),
+    ).toBe("*\n");
+    expect(
+      await fs.readFile(path.join(repoB, ".agent-memory", "memory", ".gitignore"), "utf-8"),
+    ).toBe("*\n");
+  });
 });
 
 describe("evaluateBlockBudget", () => {

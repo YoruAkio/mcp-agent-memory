@@ -197,6 +197,90 @@ describe("MCP server (InMemoryTransport)", () => {
       await handle.close();
     }
   });
+
+  test("supports multi-workspace projectDir without touching process.cwd()", async () => {
+    const env = await mkEnv();
+    const repoA = path.join(env.root, "repo-a");
+    const repoB = path.join(env.root, "repo-b");
+    const cwdMarker = path.join(process.cwd(), ".agent-memory");
+    const hadCwdMarker = await fs
+      .access(cwdMarker)
+      .then(() => true)
+      .catch(() => false);
+
+    const handle = await createAgentMemoryServer({
+      configDir: env.configDir,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+
+    await handle.server.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    try {
+      expect(handle.getProjectDirectory()).toBeUndefined();
+      if (!hadCwdMarker) {
+        await expect(fs.access(cwdMarker)).rejects.toThrow();
+      }
+
+      const listGlobalOnly = await client.callTool({ name: "memory_list", arguments: {} });
+      expect(firstText(listGlobalOnly as never)).toContain("global:persona");
+      expect(firstText(listGlobalOnly as never)).toContain("global:human");
+      expect(firstText(listGlobalOnly as never)).not.toContain("project:");
+
+      const getHuman = await client.callTool({
+        name: "memory_get",
+        arguments: { label: "human" },
+      });
+      expect(firstText(getHuman as never)).toContain("global:human");
+
+      const missingDirErr = await client.callTool({
+        name: "memory_set",
+        arguments: { scope: "project", label: "project", value: "x" },
+      });
+      expect(missingDirErr.isError).toBe(true);
+      expect(firstText(missingDirErr as never)).toContain("projectDir");
+
+      await client.callTool({
+        name: "memory_set",
+        arguments: {
+          scope: "project",
+          label: "project",
+          value: "Repo A notes",
+          projectDir: repoA,
+        },
+      });
+      await client.callTool({
+        name: "memory_set",
+        arguments: {
+          scope: "project",
+          label: "project",
+          value: "Repo B notes",
+          projectDir: repoB,
+        },
+      });
+
+      const getA = await client.callTool({
+        name: "memory_get",
+        arguments: { label: "project", projectDir: repoA },
+      });
+      const getB = await client.callTool({
+        name: "memory_get",
+        arguments: { label: "project", projectDir: repoB },
+      });
+      expect(firstText(getA as never)).toContain("Repo A notes");
+      expect(firstText(getB as never)).toContain("Repo B notes");
+      expect(
+        await fs.readFile(path.join(repoA, ".agent-memory", "memory", ".gitignore"), "utf-8"),
+      ).toBe("*\n");
+      expect(
+        await fs.readFile(path.join(repoB, ".agent-memory", "memory", ".gitignore"), "utf-8"),
+      ).toBe("*\n");
+    } finally {
+      await client.close();
+      await handle.close();
+    }
+  });
 });
 
 describe("MCP server (StdioClientTransport)", () => {

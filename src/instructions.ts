@@ -3,11 +3,11 @@ export function buildMemoryGuide(
   warnThreshold = 85,
 ): string {
   const scopeSection = disableGlobal
-    ? "Only project scope is enabled. Save all durable notes in project blocks."
+    ? "Only project scope is enabled. Save all durable notes in project blocks and pass projectDir (active workspace absolute path) when no default project directory is configured."
     : [
         "Memory blocks support two scopes:",
         "- global: Shared across all workspaces. Store user preferences, communication style, and assistant defaults here.",
-        "- project: Tied to the active workspace. Store repository commands, architecture notes, conventions, and gotchas here.",
+        "- project: Tied to a workspace (<projectDir>/.agent-memory/memory/*.md). Store repository commands, architecture notes, conventions, and gotchas here. When running from a global MCP config without --project-dir or MCP roots, always pass projectDir as the active workspace's absolute path.",
       ].join("\n");
 
   return `<agent_memory_guide>
@@ -18,7 +18,7 @@ Each block has a label, a description explaining what belongs inside it, a soft 
 </overview>
 
 <tools>
-- memory_list: Inspect available blocks, character usage, and budget status.
+- memory_list: Inspect available blocks, character usage, and budget status. Pass projectDir to include project blocks.
 - memory_get: Read a block's fresh on-disk contents and modification timestamp.
 - memory_set: Create or completely overwrite a block.
 - memory_replace: Apply one or more exact string replacements atomically (prefer this for small edits).

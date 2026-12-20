@@ -2,7 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
-import { DEFAULT_WARN_THRESHOLD, evaluateBlockBudget } from "./memory";
+import {
+  DEFAULT_WARN_THRESHOLD,
+  MISSING_PROJECT_DIR_ERROR,
+  evaluateBlockBudget,
+} from "./memory";
 import type {
   MemoryBlock,
   MemoryEdit,
@@ -14,6 +18,7 @@ import type {
 export type MemoryToolOptions = {
   disableGlobal?: boolean;
   warnThreshold?: number;
+  hasDefaultProjectDir?: () => boolean;
 };
 
 const LABEL_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9-_]{1,60}$/;
@@ -23,6 +28,12 @@ const labelSchema = z
   .min(2)
   .max(61)
   .regex(LABEL_PATTERN, "Use letters/numbers/dash/underscore (2-61 chars).");
+
+const projectDirSchema = z
+  .string()
+  .min(1)
+  .optional()
+  .describe("Absolute path to the active workspace directory for project-scoped blocks.");
 
 function textResult(text: string): CallToolResult {
   return {
@@ -64,6 +75,8 @@ export function registerMemoryTools(
 ): void {
   const disableGlobal = opts?.disableGlobal === true;
   const warnThreshold = opts?.warnThreshold ?? DEFAULT_WARN_THRESHOLD;
+  const hasProjectDir = (override?: string) =>
+    Boolean(override?.trim()) || (opts?.hasDefaultProjectDir?.() ?? false);
 
   const listScopeSchema = disableGlobal
     ? z.enum(["all", "project"])
@@ -77,16 +90,21 @@ export function registerMemoryTools(
     "memory_list",
     {
       description:
-        "List available memory blocks (labels, descriptions, sizes, and budget status).",
+        "List available memory blocks (labels, descriptions, sizes, and budget status). " +
+        "Pass projectDir (active workspace absolute path) to include project-scoped blocks when no default project directory is configured.",
       inputSchema: z.strictObject({
         scope: listScopeSchema.optional(),
+        projectDir: projectDirSchema,
       }),
     },
     async (args) =>
       runTool(async () => {
         const scope = (args.scope ?? "all") as MemoryScope | "all";
-        const blocks = await store.listBlocks(scope);
+        const blocks = await store.listBlocks(scope, args.projectDir);
         if (blocks.length === 0) {
+          if (disableGlobal && !hasProjectDir(args.projectDir)) {
+            return textResult(MISSING_PROJECT_DIR_ERROR);
+          }
           return textResult("No memory blocks found.");
         }
 
@@ -121,25 +139,32 @@ export function registerMemoryTools(
       description:
         "Read a memory block's current on-disk value, modification time, and budget warnings. " +
         "Use it before memory_replace when exact oldText is uncertain. " +
-        "Without scope, project is tried before global.",
+        "Pass projectDir for project-scoped blocks when no default project directory is configured. " +
+        "Without scope, project is tried before global when a project directory is available.",
       inputSchema: z.strictObject({
         label: labelSchema,
         scope: blockScopeSchema.optional(),
+        projectDir: projectDirSchema,
       }),
     },
     async (args) =>
       runTool(async () => {
         const requestedScope = args.scope as MemoryScope | undefined;
-        const scopes: MemoryScope[] = requestedScope
-          ? [requestedScope]
-          : disableGlobal
-            ? ["project"]
-            : ["project", "global"];
+        let scopes: MemoryScope[];
+        if (requestedScope) {
+          scopes = [requestedScope];
+        } else if (hasProjectDir(args.projectDir)) {
+          scopes = disableGlobal ? ["project"] : ["project", "global"];
+        } else if (!disableGlobal) {
+          scopes = ["global"];
+        } else {
+          throw new Error(MISSING_PROJECT_DIR_ERROR);
+        }
 
         let block: MemoryBlock | undefined;
         for (const scope of scopes) {
           try {
-            block = await store.getBlock(scope, args.label);
+            block = await store.getBlock(scope, args.label, args.projectDir);
             break;
           } catch (error) {
             if (requestedScope) throw error;
@@ -173,14 +198,16 @@ export function registerMemoryTools(
       description:
         "Create or update a memory block (full overwrite). The optional limit is a soft " +
         "in-context budget: blocks at or above the warning threshold or over limit emit " +
-        "compaction warnings. Prefer memory_replace for small edits because rewriting a " +
-        "block costs more output tokens.",
+        "compaction warnings. Pass projectDir for project-scoped blocks when no default " +
+        "project directory is configured. Prefer memory_replace for small edits because " +
+        "rewriting a block costs more output tokens.",
       inputSchema: z.strictObject({
         label: labelSchema,
         scope: blockScopeSchema.optional(),
         value: z.string(),
         description: z.string().optional(),
         limit: z.number().int().min(1).optional(),
+        projectDir: projectDirSchema,
       }),
     },
     async (args) =>
@@ -189,6 +216,7 @@ export function registerMemoryTools(
         const result = await store.setBlock(scope, args.label, args.value, {
           description: args.description,
           limit: args.limit,
+          projectDir: args.projectDir,
         });
         return formatWriteResult("Updated", result, warnThreshold);
       }),
@@ -200,7 +228,8 @@ export function registerMemoryTools(
       description:
         "Replace text within a memory block. Pass oldText/newText for one edit or edits " +
         "for several replacements applied atomically in order. Use memory_get first when " +
-        "exact text is uncertain. The optional limit updates the block's soft budget.",
+        "exact text is uncertain. Pass projectDir for project-scoped blocks when no default " +
+        "project directory is configured. The optional limit updates the block's soft budget.",
       inputSchema: z.strictObject({
         label: labelSchema,
         scope: blockScopeSchema.optional(),
@@ -216,6 +245,7 @@ export function registerMemoryTools(
           .min(1)
           .optional(),
         limit: z.number().int().min(1).optional(),
+        projectDir: projectDirSchema,
       }),
     },
     async (args) =>
@@ -231,6 +261,7 @@ export function registerMemoryTools(
         }
         const result = await store.replaceManyInBlock(scope, args.label, edits, {
           limit: args.limit,
+          projectDir: args.projectDir,
         });
         return formatWriteResult("Updated", result, warnThreshold);
       }),
@@ -242,11 +273,14 @@ export function registerMemoryTools(
       description:
         "List memory blocks close to or over their soft character limit, worst first. " +
         "Returns metadata only, never block contents. Defaults to the configured warning " +
-        `threshold (${warnThreshold}%). Use memory_get and batch memory_replace to compact matching blocks.`,
+        `threshold (${warnThreshold}%). Pass projectDir to inspect project-scoped blocks ` +
+        "when no default project directory is configured. Use memory_get and batch " +
+        "memory_replace to compact matching blocks.",
       inputSchema: z.strictObject({
         threshold: z.number().min(0).max(100).optional(),
         scope: listScopeSchema.optional(),
         name: z.string().optional(),
+        projectDir: projectDirSchema,
       }),
     },
     async (args) =>
@@ -254,7 +288,7 @@ export function registerMemoryTools(
         const threshold = args.threshold ?? warnThreshold;
         const scope = (args.scope ?? "all") as MemoryScope | "all";
         const needle = args.name?.trim().toLowerCase();
-        let blocks = await store.listBlocks(scope);
+        let blocks = await store.listBlocks(scope, args.projectDir);
         if (needle) {
           blocks = blocks.filter((block) => block.label.toLowerCase().includes(needle));
         }
