@@ -34,9 +34,6 @@ jobs:
     needs: verify
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    env:
-      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
-      NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
     steps:
       - uses: actions/checkout@v4
 
@@ -45,7 +42,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: https://registry.npmjs.org
 
       - name: Verify tag matches package.json version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -72,20 +68,17 @@ jobs:
           fi
 
       - name: Install dependencies
-        if: steps.check_npm.outputs.already_published == 'false' && (env.HAS_NPM_TOKEN == 'true' || env.NPM_TRUSTED_PUBLISHING == 'true')
+        if: steps.check_npm.outputs.already_published == 'false'
         run: bun install --frozen-lockfile
 
       - name: Build package
-        if: steps.check_npm.outputs.already_published == 'false' && (env.HAS_NPM_TOKEN == 'true' || env.NPM_TRUSTED_PUBLISHING == 'true')
+        if: steps.check_npm.outputs.already_published == 'false'
         run: bun run build
 
-      - name: Publish to npm
-        if: steps.check_npm.outputs.already_published == 'false' && (env.HAS_NPM_TOKEN == 'true' || env.NPM_TRUSTED_PUBLISHING == 'true')
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public --provenance
+      - name: Ensure npm supports OIDC Trusted Publishing
+        if: steps.check_npm.outputs.already_published == 'false'
+        run: npm install -g npm@latest
 
-      - name: Notice when npm auth is not configured
-        if: steps.check_npm.outputs.already_published == 'false' && env.HAS_NPM_TOKEN != 'true' && env.NPM_TRUSTED_PUBLISHING != 'true'
-        run: |
-          echo "::notice::Ready to publish ${{ steps.check_npm.outputs.name }}@${{ steps.check_npm.outputs.version }}. Add the NPM_TOKEN repository secret, or configure npm Trusted Publishing and set repository variable NPM_TRUSTED_PUBLISHING=true."
+      - name: Publish to npm
+        if: steps.check_npm.outputs.already_published == 'false'
+        run: npm publish --access public --provenance
