@@ -8,11 +8,40 @@ export const PACKAGE_NAME = "@yoruakio/mcp-agent-memory";
 export const DEFAULT_WARN_THRESHOLD = 85;
 
 export type CliCommand = "serve" | "install" | "uninstall";
-export type ClientId = "antigravity" | "claude" | "cursor";
-export type InstallTarget = ClientId | "all";
+
+export type ClientId =
+  | "antigravity"
+  | "claude-desktop"
+  | "claude-code"
+  | "codex"
+  | "opencode"
+  | "cursor"
+  | "windsurf"
+  | "gemini-cli"
+  | "vscode";
+
+export type InstallTarget = ClientId | "detected" | "all";
 export type RunnerId = "bunx" | "npx" | "local";
 
-const VALID_TARGETS = new Set<string>(["antigravity", "claude", "cursor", "all"]);
+const TARGET_ALIASES: Record<string, InstallTarget> = {
+  antigravity: "antigravity",
+  "claude-desktop": "claude-desktop",
+  claude: "claude-desktop",
+  "claude-code": "claude-code",
+  codex: "codex",
+  opencode: "opencode",
+  cursor: "cursor",
+  windsurf: "windsurf",
+  "gemini-cli": "gemini-cli",
+  gemini: "gemini-cli",
+  vscode: "vscode",
+  detected: "detected",
+  all: "all",
+};
+
+const VALID_TARGET_LIST =
+  "antigravity, claude-desktop (claude), claude-code, codex, opencode, cursor, windsurf, gemini-cli (gemini), vscode, detected, all";
+
 const VALID_RUNNERS = new Set<string>(["bunx", "npx", "local"]);
 
 const ConfigSchema = z.looseObject({
@@ -63,7 +92,7 @@ export async function loadConfig(
 
 export type CliOptions = {
   command: CliCommand;
-  target?: InstallTarget;
+  targets: InstallTarget[];
   runner?: RunnerId;
   configPath?: string;
   configDir?: string;
@@ -112,14 +141,28 @@ function parseRunner(raw: string): RunnerId {
   return normalized as RunnerId;
 }
 
-function parseTarget(raw: string): InstallTarget {
-  const normalized = raw.trim().toLowerCase();
-  if (!VALID_TARGETS.has(normalized)) {
-    throw new Error(
-      `Unknown target "${raw}": expected antigravity, claude, cursor, or all.`,
-    );
+export function normalizeTarget(raw: string): InstallTarget | undefined {
+  return TARGET_ALIASES[raw.trim().toLowerCase()];
+}
+
+function parseTargetsArg(raw: string): InstallTarget[] {
+  const parts = raw
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return [];
+
+  const result: InstallTarget[] = [];
+  for (const part of parts) {
+    const normalized = normalizeTarget(part);
+    if (!normalized) {
+      throw new Error(`Unknown target "${part}". Valid targets: ${VALID_TARGET_LIST}.`);
+    }
+    if (!result.includes(normalized)) {
+      result.push(normalized);
+    }
   }
-  return normalized as InstallTarget;
+  return result;
 }
 
 export function parseCliOptions(
@@ -128,6 +171,7 @@ export function parseCliOptions(
 ): CliOptions {
   const options: CliOptions = {
     command: "serve",
+    targets: [],
     dryRun: false,
     yes: false,
     help: false,
@@ -157,10 +201,15 @@ export function parseCliOptions(
   if (first === "install" || first === "uninstall") {
     options.command = first;
     startIndex = 1;
-    const second = argv[1];
-    if (second && !second.startsWith("-")) {
-      options.target = parseTarget(second);
-      startIndex = 2;
+    while (startIndex < argv.length) {
+      const token = argv[startIndex];
+      if (!token || token.startsWith("-")) break;
+      for (const t of parseTargetsArg(token)) {
+        if (!options.targets.includes(t)) {
+          options.targets.push(t);
+        }
+      }
+      startIndex++;
     }
   }
 
@@ -222,24 +271,28 @@ export function formatHelpText(): string {
     `${PACKAGE_NAME} - Local stdio MCP server for persistent markdown memory blocks`,
     "",
     "Usage:",
-    `  bunx ${PACKAGE_NAME} install [antigravity|claude|cursor|all] [options]`,
-    `  bunx ${PACKAGE_NAME} uninstall [antigravity|claude|cursor|all] [options]`,
+    `  bunx ${PACKAGE_NAME} install [targets...] [options]`,
+    `  bunx ${PACKAGE_NAME} uninstall [targets...] [options]`,
     `  bunx ${PACKAGE_NAME} [server options]`,
     "",
     "Commands:",
-    "  install [target]         Add mcp-agent-memory to an MCP client config (interactive if omitted)",
-    "  uninstall [target]       Remove mcp-agent-memory from an MCP client config",
+    "  install [targets...]       Add mcp-agent-memory to one or more MCP clients (interactive if omitted)",
+    "  uninstall [targets...]     Remove mcp-agent-memory from one or more MCP clients",
+    "",
+    "Supported targets:",
+    `  ${VALID_TARGET_LIST}`,
+    "  (Pass multiple space-separated or comma-separated targets, e.g. install claude-code codex opencode)",
     "",
     "Install/uninstall options:",
     "  --runner <bunx|npx|local>  Launcher written to config (default: bunx)",
     "  --local                    Shorthand for --runner local (uses this local dist/index.js)",
-    "  --config-path <path>       Write to a custom MCP config JSON file",
+    "  --config-path <path>       Write to a custom MCP config file (.json or .toml)",
     "  --dry-run                  Preview changes without writing files",
     "  -y, --yes                  Skip interactive confirmation",
     "",
     "Server options (also forwarded by install):",
     "  --config-dir <path>        Global config/memory dir (default: ~/.config/mcp-agent-memory)",
-    "  --project-dir <path>       Explicit project directory for project-scoped blocks",
+    "  --project-dir <path>       Pin default project directory for project-scoped blocks",
     "  --disable-global           Disable global memory scope (project-only mode)",
     `  --warn-threshold <1-100>   High-budget compaction warning threshold % (default: ${DEFAULT_WARN_THRESHOLD})`,
     "  -h, --help                 Show this help message",

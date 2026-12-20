@@ -110,20 +110,26 @@ describe("parseCliOptions", () => {
       "80",
     ]);
     expect(install.command).toBe("install");
-    expect(install.target).toBe("antigravity");
+    expect(install.targets).toEqual(["antigravity"]);
     expect(install.runner).toBe("npx");
     expect(install.dryRun).toBe(true);
     expect(install.yes).toBe(true);
     expect(install.warnThreshold).toBe(80);
 
-    const local = parseCliOptions(["install", "--local", "--config-path", "./custom.json"]);
+    const multi = parseCliOptions(["install", "claude", "codex,opencode", "gemini"]);
+    expect(multi.targets).toEqual(["claude-desktop", "codex", "opencode", "gemini-cli"]);
+
+    const detected = parseCliOptions(["install", "detected"]);
+    expect(detected.targets).toEqual(["detected"]);
+
+    const local = parseCliOptions(["install", "--local", "--config-path", "./custom.toml"]);
     expect(local.command).toBe("install");
     expect(local.runner).toBe("local");
-    expect(local.configPath).toBe(path.resolve("./custom.json"));
+    expect(local.configPath).toBe(path.resolve("./custom.toml"));
 
     const uninstall = parseCliOptions(["uninstall", "all"]);
     expect(uninstall.command).toBe("uninstall");
-    expect(uninstall.target).toBe("all");
+    expect(uninstall.targets).toEqual(["all"]);
   });
 
   test.each([
@@ -132,15 +138,22 @@ describe("parseCliOptions", () => {
     [["--warn-threshold", "abc"]],
     [["--warn-threshold=NaN"]],
     [["--runner", "pip"]],
-    [["install", "vscode"]],
+    [["install", "unknown-editor"]],
     [["--unknown-flag"]],
   ])("rejects invalid flag or value: %j", (args) => {
     expect(() => parseCliOptions(args)).toThrow();
   });
 
-  test("formatHelpText documents install/uninstall and bunx-first usage", () => {
+  test("formatHelpText documents install/uninstall and all supported clients", () => {
     const help = formatHelpText();
     expect(help).toContain("bunx @yoruakio/mcp-agent-memory install");
+    expect(help).toContain("claude-code");
+    expect(help).toContain("codex");
+    expect(help).toContain("opencode");
+    expect(help).toContain("windsurf");
+    expect(help).toContain("gemini-cli");
+    expect(help).toContain("vscode");
+    expect(help).toContain("detected");
     expect(help).toContain("--warn-threshold");
     expect(help).toContain(String(DEFAULT_WARN_THRESHOLD));
     expect(help).toContain("--disable-global");

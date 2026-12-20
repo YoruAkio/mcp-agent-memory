@@ -10,17 +10,20 @@ Runs locally with no cloud service, no API keys, and no auto-load hooks.
 
 ## Quick start
 
-Run the interactive installer with `bunx` (recommended):
+Run the interactive multi-select installer with `bunx` (recommended):
 
 ```bash
 bunx @yoruakio/mcp-agent-memory install
 ```
 
-Or pass the client directly (`antigravity`, `claude`, `cursor`, or `all`):
+Or pass one or more clients directly (or `detected` / `all`):
 
 ```bash
-bunx @yoruakio/mcp-agent-memory install antigravity
+bunx @yoruakio/mcp-agent-memory install detected
+bunx @yoruakio/mcp-agent-memory install claude-code codex opencode
 ```
+
+Supported clients: `antigravity`, `claude-desktop` (`claude`), `claude-code`, `codex`, `opencode`, `cursor`, `windsurf`, `gemini-cli` (`gemini`), `vscode`.
 
 Using Node.js instead of Bun? Use `npx`:
 
@@ -102,7 +105,7 @@ Optional config at `~/.config/mcp-agent-memory/agent-memory.json`:
 | Flag | Env var | Description |
 |------|---------|-------------|
 | `--config-dir <path>` | `MCP_AGENT_MEMORY_CONFIG_DIR` | Override global config and memory directory |
-| `--project-dir <path>` | `MCP_AGENT_MEMORY_PROJECT_DIR` | Pin active project directory |
+| `--project-dir <path>` | `MCP_AGENT_MEMORY_PROJECT_DIR` | Pin default project directory |
 | `--disable-global` | `MCP_AGENT_MEMORY_DISABLE_GLOBAL=true` | Use project scope only |
 | `--warn-threshold <1-100>` | `MCP_AGENT_MEMORY_WARN_THRESHOLD` | Compaction warning threshold % (default `85`) |
 

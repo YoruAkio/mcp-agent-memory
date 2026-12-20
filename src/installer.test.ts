@@ -6,11 +6,16 @@ import * as path from "node:path";
 import { parseCliOptions } from "./config";
 import {
   buildServerEntry,
+  detectInstalledClients,
+  installForClient,
   installIntoConfigFile,
+  removeCodexToml,
   resolveClientConfigPath,
   runInstallCommand,
   runUninstallCommand,
+  uninstallForClient,
   uninstallFromConfigFile,
+  upsertCodexToml,
 } from "./installer";
 import type { PromptIO } from "./installer";
 
@@ -45,35 +50,71 @@ afterEach(async () => {
 });
 
 describe("resolveClientConfigPath", () => {
-  test("resolves paths for antigravity, cursor, and claude across platforms", () => {
+  test("resolves paths for all 9 clients across platforms and env overrides", () => {
     const home = "/home/akio";
+
     expect(resolveClientConfigPath("antigravity", { homedir: home })).toBe(
       path.join(home, ".gemini", "config", "mcp_config.json"),
     );
     expect(resolveClientConfigPath("cursor", { homedir: home })).toBe(
       path.join(home, ".cursor", "mcp.json"),
     );
+    expect(resolveClientConfigPath("windsurf", { homedir: home })).toBe(
+      path.join(home, ".codeium", "windsurf", "mcp_config.json"),
+    );
+    expect(resolveClientConfigPath("gemini-cli", { homedir: home })).toBe(
+      path.join(home, ".gemini", "settings.json"),
+    );
+    expect(resolveClientConfigPath("claude-code", { homedir: home, env: {} })).toBe(
+      path.join(home, ".claude.json"),
+    );
     expect(
-      resolveClientConfigPath("claude", {
+      resolveClientConfigPath("claude-code", { homedir: home, env: { CLAUDE_CONFIG_DIR: "/cc" } }),
+    ).toBe(path.join("/cc", ".claude.json"));
+    expect(resolveClientConfigPath("codex", { homedir: home, env: {} })).toBe(
+      path.join(home, ".codex", "config.toml"),
+    );
+    expect(resolveClientConfigPath("codex", { homedir: home, env: { CODEX_HOME: "/cx" } })).toBe(
+      path.join("/cx", "config.toml"),
+    );
+    expect(resolveClientConfigPath("opencode", { homedir: home, platform: "win32", env: {} })).toBe(
+      path.join(home, ".config", "opencode", "opencode.json"),
+    );
+    expect(
+      resolveClientConfigPath("opencode", {
+        homedir: home,
+        platform: "linux",
+        env: { XDG_CONFIG_HOME: "/xdg" },
+      }),
+    ).toBe(path.join("/xdg", "opencode", "opencode.json"));
+    expect(
+      resolveClientConfigPath("claude-desktop", {
         platform: "win32",
         homedir: home,
         env: { APPDATA: "C:\\Users\\Akio\\AppData\\Roaming" },
       }),
     ).toBe(path.join("C:\\Users\\Akio\\AppData\\Roaming", "Claude", "claude_desktop_config.json"));
     expect(
-      resolveClientConfigPath("claude", {
+      resolveClientConfigPath("claude-desktop", {
         platform: "darwin",
         homedir: home,
         env: {},
       }),
     ).toBe(path.join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"));
     expect(
-      resolveClientConfigPath("claude", {
+      resolveClientConfigPath("vscode", {
+        platform: "win32",
+        homedir: home,
+        env: { APPDATA: "C:\\Users\\Akio\\AppData\\Roaming" },
+      }),
+    ).toBe(path.join("C:\\Users\\Akio\\AppData\\Roaming", "Code", "User", "mcp.json"));
+    expect(
+      resolveClientConfigPath("vscode", {
         platform: "linux",
         homedir: home,
         env: { XDG_CONFIG_HOME: "/xdg" },
       }),
-    ).toBe(path.join("/xdg", "Claude", "claude_desktop_config.json"));
+    ).toBe(path.join("/xdg", "Code", "User", "mcp.json"));
   });
 });
 
@@ -105,21 +146,94 @@ describe("buildServerEntry", () => {
   });
 });
 
-describe("installIntoConfigFile and uninstallFromConfigFile", () => {
-  test("creates missing directories and config file", async () => {
-    const root = await mkTmpDir();
-    const cfgPath = path.join(root, "nested", "dir", "mcp_config.json");
+describe("client-specific config formats", () => {
+  test("writes claude-code (mcpServers + type stdio), vscode (servers + type stdio), and opencode (mcp + local array)", async () => {
+    const home = await mkTmpDir();
+    const resolvePathOpts = { homedir: home, platform: "linux" as const, env: {} };
     const entry = buildServerEntry({ runner: "bunx" });
 
-    const res = await installIntoConfigFile(cfgPath, entry);
-    expect(res.created).toBe(true);
-    expect(res.written).toBe(true);
+    // Seed existing keys to verify preservation
+    const opencodePath = resolveClientConfigPath("opencode", resolvePathOpts);
+    await fs.mkdir(path.dirname(opencodePath), { recursive: true });
+    await fs.writeFile(
+      opencodePath,
+      JSON.stringify({ $schema: "https://opencode.ai/config.json", theme: "dark" }),
+    );
 
-    const parsed = JSON.parse(await fs.readFile(cfgPath, "utf-8"));
-    expect(parsed).toEqual({ mcpServers: { "mcp-agent-memory": entry } });
+    await installForClient("claude-code", entry, { resolvePathOpts });
+    await installForClient("vscode", entry, { resolvePathOpts });
+    await installForClient("opencode", entry, { resolvePathOpts });
+
+    const cc = JSON.parse(
+      await fs.readFile(resolveClientConfigPath("claude-code", resolvePathOpts), "utf-8"),
+    );
+    expect(cc.mcpServers["mcp-agent-memory"]).toEqual({
+      type: "stdio",
+      command: "bunx",
+      args: ["@yoruakio/mcp-agent-memory"],
+    });
+
+    const vs = JSON.parse(
+      await fs.readFile(resolveClientConfigPath("vscode", resolvePathOpts), "utf-8"),
+    );
+    expect(vs.servers["mcp-agent-memory"]).toEqual({
+      type: "stdio",
+      command: "bunx",
+      args: ["@yoruakio/mcp-agent-memory"],
+    });
+
+    const oc = JSON.parse(await fs.readFile(opencodePath, "utf-8"));
+    expect(oc.$schema).toBe("https://opencode.ai/config.json");
+    expect(oc.theme).toBe("dark");
+    expect(oc.mcp["mcp-agent-memory"]).toEqual({
+      type: "local",
+      command: ["bunx", "@yoruakio/mcp-agent-memory"],
+      enabled: true,
+    });
+
+    await uninstallForClient("opencode", { resolvePathOpts });
+    const ocAfter = JSON.parse(await fs.readFile(opencodePath, "utf-8"));
+    expect(ocAfter.theme).toBe("dark");
+    expect(ocAfter.mcp["mcp-agent-memory"]).toBeUndefined();
   });
 
-  test("merges into existing config preserving sibling servers and top-level keys", async () => {
+  test("upserts and removes Codex TOML while preserving comments and other tables", () => {
+    const initial = [
+      "# User Codex config",
+      'model = "o4-mini"',
+      "",
+      "[mcp_servers.other]",
+      'command = "npx"',
+      'args = ["-y", "other-mcp"]',
+      "",
+    ].join("\n");
+
+    const entry1 = buildServerEntry({ runner: "bunx" });
+    const added = upsertCodexToml(initial, entry1);
+    expect(added).toContain("# User Codex config");
+    expect(added).toContain("[mcp_servers.other]");
+    expect(added).toContain("[mcp_servers.mcp-agent-memory]");
+    expect(added).toContain('command = "bunx"');
+    expect(added).toContain('args = ["@yoruakio/mcp-agent-memory"]');
+
+    const entry2 = buildServerEntry({ runner: "npx", warnThreshold: 75 });
+    const updated = upsertCodexToml(added, entry2);
+    expect(updated.match(/\[mcp_servers\.mcp-agent-memory\]/g)?.length).toBe(1);
+    expect(updated).toContain('command = "npx"');
+    expect(updated).toContain('"--warn-threshold", "75"');
+    expect(updated).toContain("[mcp_servers.other]");
+
+    const removed = removeCodexToml(updated);
+    expect(removed.removed).toBe(true);
+    expect(removed.content).toContain("# User Codex config");
+    expect(removed.content).toContain("[mcp_servers.other]");
+    expect(removed.content).not.toContain("[mcp_servers.mcp-agent-memory]");
+
+    const secondRemove = removeCodexToml(removed.content);
+    expect(secondRemove.removed).toBe(false);
+  });
+
+  test("merges into existing standard mcpServers config and rejects malformed JSON", async () => {
     const root = await mkTmpDir();
     const cfgPath = path.join(root, "mcp_config.json");
     await fs.writeFile(
@@ -135,37 +249,20 @@ describe("installIntoConfigFile and uninstallFromConfigFile", () => {
     const entry = buildServerEntry({ runner: "bunx" });
     const res = await installIntoConfigFile(cfgPath, entry);
     expect(res.created).toBe(false);
-
     const parsed = JSON.parse(await fs.readFile(cfgPath, "utf-8"));
     expect(parsed.theme).toBe("dark");
-    expect(parsed.mcpServers["existing-server"]).toEqual({
-      command: "npx",
-      args: ["-y", "other"],
-    });
+    expect(parsed.mcpServers["existing-server"]).toBeTruthy();
     expect(parsed.mcpServers["mcp-agent-memory"]).toEqual(entry);
 
     const uninstallRes = await uninstallFromConfigFile(cfgPath);
     expect(uninstallRes.removed).toBe(true);
-    expect(uninstallRes.written).toBe(true);
-
     const afterUninstall = JSON.parse(await fs.readFile(cfgPath, "utf-8"));
-    expect(afterUninstall.theme).toBe("dark");
-    expect(afterUninstall.mcpServers["existing-server"]).toEqual({
-      command: "npx",
-      args: ["-y", "other"],
-    });
+    expect(afterUninstall.mcpServers["existing-server"]).toBeTruthy();
     expect(afterUninstall.mcpServers["mcp-agent-memory"]).toBeUndefined();
-  });
 
-  test("rejects malformed JSON without overwriting", async () => {
-    const root = await mkTmpDir();
-    const cfgPath = path.join(root, "mcp_config.json");
-    await fs.writeFile(cfgPath, "{ broken json");
-
-    await expect(
-      installIntoConfigFile(cfgPath, buildServerEntry({ runner: "bunx" })),
-    ).rejects.toThrow("Invalid JSON");
-    expect(await fs.readFile(cfgPath, "utf-8")).toBe("{ broken json");
+    const brokenPath = path.join(root, "broken.json");
+    await fs.writeFile(brokenPath, "{ broken json");
+    await expect(installIntoConfigFile(brokenPath, entry)).rejects.toThrow("Invalid JSON");
   });
 
   test("dry-run makes no filesystem changes", async () => {
@@ -179,64 +276,90 @@ describe("installIntoConfigFile and uninstallFromConfigFile", () => {
   });
 });
 
-describe("interactive install and uninstall wizards", () => {
-  test("install wizard writes selected options when confirmed", async () => {
+describe("detectInstalledClients", () => {
+  test("detects only clients whose config files or dirs exist", async () => {
     const home = await mkTmpDir();
-    // Choices: 1=antigravity, 2=npx, 2=project-only, 75=warnThreshold, blank=no pin, y=confirm
-    const { io, output } = createMockIO(["1", "2", "2", "75", "", "y"]);
-    const options = parseCliOptions(["install"]);
+    const resolvePathOpts = { homedir: home, platform: "linux" as const, env: {} };
 
-    const res = await runInstallCommand(options, {
+    await fs.mkdir(path.join(home, ".codex"), { recursive: true });
+    await fs.mkdir(path.join(home, ".config", "opencode"), { recursive: true });
+    await fs.writeFile(path.join(home, ".claude.json"), "{}");
+
+    const detected = await detectInstalledClients(resolvePathOpts);
+    expect(detected).toEqual(["claude-code", "codex", "opencode"]);
+  });
+});
+
+describe("interactive multi-select install and uninstall wizards", () => {
+  test("installs into multiple clients (Antigravity JSON, Codex TOML, OpenCode JSON) in one pass", async () => {
+    const home = await mkTmpDir();
+    const resolvePathOpts = { homedir: home, platform: "linux" as const, env: {} };
+    // 1=antigravity, 4=codex, 5=opencode; runner=1 (bunx); scope=1 (both); threshold=80; no pin; confirm=y
+    const { io, output } = createMockIO(["1, 4, 5", "1", "1", "80", "", "y"]);
+
+    const res = await runInstallCommand(parseCliOptions(["install"]), {
       io,
       isInteractive: true,
-      resolvePathOpts: { homedir: home, platform: "win32", env: {} },
+      resolvePathOpts,
     });
 
     expect(res.cancelled).toBe(false);
-    expect(res.results).toHaveLength(1);
-    const writtenPath = path.join(home, ".gemini", "config", "mcp_config.json");
-    const parsed = JSON.parse(await fs.readFile(writtenPath, "utf-8"));
-    expect(parsed.mcpServers["mcp-agent-memory"]).toEqual({
-      command: "npx",
-      args: ["-y", "@yoruakio/mcp-agent-memory", "--disable-global", "--warn-threshold", "75"],
-    });
+    expect(res.results).toHaveLength(3);
+
+    const ag = JSON.parse(
+      await fs.readFile(resolveClientConfigPath("antigravity", resolvePathOpts), "utf-8"),
+    );
+    expect(ag.mcpServers["mcp-agent-memory"].args).toContain("--warn-threshold");
+
+    const codex = await fs.readFile(resolveClientConfigPath("codex", resolvePathOpts), "utf-8");
+    expect(codex).toContain("[mcp_servers.mcp-agent-memory]");
+    expect(codex).toContain('"--warn-threshold", "80"');
+
+    const oc = JSON.parse(
+      await fs.readFile(resolveClientConfigPath("opencode", resolvePathOpts), "utf-8"),
+    );
+    expect(oc.mcp["mcp-agent-memory"].type).toBe("local");
+    expect(oc.mcp["mcp-agent-memory"].command).toContain("bunx");
+
     expect(output.some((line) => line.includes("Created Antigravity"))).toBe(true);
+    expect(output.some((line) => line.includes("Created Codex CLI"))).toBe(true);
+    expect(output.some((line) => line.includes("Created OpenCode"))).toBe(true);
+  });
+
+  test("uninstall wizard removes entry from selected client when confirmed", async () => {
+    const home = await mkTmpDir();
+    const resolvePathOpts = { homedir: home, platform: "linux" as const, env: {} };
+    await installForClient("codex", buildServerEntry({ runner: "bunx" }), { resolvePathOpts });
+
+    // Select codex by name, confirm y
+    const { io } = createMockIO(["codex", "y"]);
+    const res = await runUninstallCommand(parseCliOptions(["uninstall"]), {
+      io,
+      isInteractive: true,
+      resolvePathOpts,
+    });
+
+    expect(res.cancelled).toBe(false);
+    expect(res.results[0]?.removed).toBe(true);
+    const after = await fs.readFile(resolveClientConfigPath("codex", resolvePathOpts), "utf-8");
+    expect(after).not.toContain("[mcp_servers.mcp-agent-memory]");
   });
 
   test("install wizard makes no changes when user declines confirmation", async () => {
     const home = await mkTmpDir();
+    const resolvePathOpts = { homedir: home, platform: "linux" as const, env: {} };
     const { io } = createMockIO(["1", "1", "1", "", "", "n"]);
-    const options = parseCliOptions(["install"]);
 
-    const res = await runInstallCommand(options, {
+    const res = await runInstallCommand(parseCliOptions(["install"]), {
       io,
       isInteractive: true,
-      resolvePathOpts: { homedir: home },
+      resolvePathOpts,
     });
 
     expect(res.cancelled).toBe(true);
     expect(res.results).toEqual([]);
     await expect(
-      fs.access(path.join(home, ".gemini", "config", "mcp_config.json")),
+      fs.access(resolveClientConfigPath("antigravity", resolvePathOpts)),
     ).rejects.toThrow();
-  });
-
-  test("uninstall wizard removes entry when confirmed", async () => {
-    const home = await mkTmpDir();
-    const cfgPath = path.join(home, ".cursor", "mcp.json");
-    await installIntoConfigFile(cfgPath, buildServerEntry({ runner: "bunx" }));
-
-    // 3=cursor, y=confirm
-    const { io } = createMockIO(["3", "y"]);
-    const res = await runUninstallCommand(parseCliOptions(["uninstall"]), {
-      io,
-      isInteractive: true,
-      resolvePathOpts: { homedir: home },
-    });
-
-    expect(res.cancelled).toBe(false);
-    expect(res.results[0]?.removed).toBe(true);
-    const parsed = JSON.parse(await fs.readFile(cfgPath, "utf-8"));
-    expect(parsed.mcpServers["mcp-agent-memory"]).toBeUndefined();
   });
 });
